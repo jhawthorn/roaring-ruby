@@ -33,17 +33,19 @@ static const rb_data_type_t roaring64_type = {
     .flags = RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_EMBEDDABLE,
 };
 
-static VALUE rb_roaring64_wrap(VALUE klass, roaring64_bitmap_t *bitmap)
+// Allocates the object before its bitmap, so that if allocating the object
+// raises there is no bitmap to leak. The caller must set data->bitmap.
+static VALUE rb_roaring64_new(VALUE klass, rb_roaring64_t **data)
 {
-    rb_roaring64_t *data;
-    VALUE obj = TypedData_Make_Struct(klass, rb_roaring64_t, &roaring64_type, data);
-    data->bitmap = bitmap;
-    return obj;
+    return TypedData_Make_Struct(klass, rb_roaring64_t, &roaring64_type, *data);
 }
 
-static VALUE rb_roaring64_alloc(VALUE self)
+static VALUE rb_roaring64_alloc(VALUE klass)
 {
-    return rb_roaring64_wrap(self, roaring64_bitmap_create());
+    rb_roaring64_t *data;
+    VALUE obj = rb_roaring64_new(klass, &data);
+    data->bitmap = roaring_ruby_check_alloc(roaring64_bitmap_create());
+    return obj;
 }
 
 static rb_roaring64_t *get_data(VALUE obj) {
@@ -389,14 +391,16 @@ static VALUE rb_roaring64_deserialize(VALUE self, VALUE str)
 {
     StringValue(str);
 
-    roaring64_bitmap_t *bitmap = roaring64_bitmap_portable_deserialize_safe(RSTRING_PTR(str), RSTRING_LEN(str));
+    rb_roaring64_t *data;
+    VALUE obj = rb_roaring64_new(self, &data);
+    data->bitmap = roaring64_bitmap_portable_deserialize_safe(RSTRING_PTR(str), RSTRING_LEN(str));
     RB_GC_GUARD(str);
 
-    if (!bitmap) {
+    if (!data->bitmap) {
         rb_raise(rb_eArgError, "invalid Roaring::Bitmap64 serialization");
     }
 
-    return rb_roaring64_wrap(self, bitmap);
+    return obj;
 }
 
 static VALUE rb_roaring64_statistics(VALUE self)
@@ -516,7 +520,7 @@ static VALUE rb_roaring64_op_inplace(VALUE self, VALUE other, const struct rb_ro
 
     if (o.bitmap == self_data) {
         // CRoaring's inplace operations can't take aliased arguments
-        roaring64_bitmap_t *copy = roaring64_bitmap_copy(self_data);
+        roaring64_bitmap_t *copy = roaring_ruby_check_alloc(roaring64_bitmap_copy(self_data));
         op->inplace(self_data, copy);
         roaring64_bitmap_free(copy);
     } else if (o.bitmap) {
@@ -534,15 +538,16 @@ static VALUE rb_roaring64_op(VALUE self, VALUE other, const struct rb_roaring64_
     struct rb_roaring64_operand o;
     rb_roaring64_operand(other, &o);
 
-    roaring64_bitmap_t *result;
+    rb_roaring64_t *data;
+    VALUE result = rb_roaring64_new(rb_obj_class(self), &data);
     if (o.bitmap) {
-        result = op->func(self_data, o.bitmap);
+        data->bitmap = roaring_ruby_check_alloc(op->func(self_data, o.bitmap));
     } else {
-        result = roaring64_bitmap_copy(self_data);
-        op->range_inplace(result, o.min, o.max);
+        data->bitmap = roaring_ruby_check_alloc(roaring64_bitmap_copy(self_data));
+        op->range_inplace(data->bitmap, o.min, o.max);
     }
     RB_GC_GUARD(o.tmp);
-    return rb_roaring64_wrap(rb_obj_class(self), result);
+    return result;
 }
 
 struct rb_roaring64_pred {

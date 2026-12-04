@@ -5,6 +5,13 @@
 
 #include "roaring.h"
 
+// CRoaring returns NULL from some functions when malloc fails
+static inline void *
+roaring_ruby_check_alloc(void *ptr) {
+    if (!ptr) rb_memerror();
+    return ptr;
+}
+
 #ifndef RBOOL
 #define RBOOL(x) ((x) ? Qtrue : Qfalse)
 #endif

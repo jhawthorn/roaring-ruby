@@ -19,6 +19,7 @@ static void rb_roaring32_free(void *ptr)
 static size_t rb_roaring32_memsize(const void *ptr)
 {
     const rb_roaring32_t *data = ptr;
+    if (!data->bitmap) return 0;
     // This is probably an estimate, "frozen" refers to the "frozen"
     // serialization format, which mimics the in-memory representation.
     return sizeof(roaring_bitmap_t) + roaring_bitmap_frozen_size_in_bytes(data->bitmap);
@@ -33,17 +34,19 @@ static const rb_data_type_t roaring_type = {
     .flags = RUBY_TYPED_FREE_IMMEDIATELY | RUBY_TYPED_EMBEDDABLE,
 };
 
-static VALUE rb_roaring32_wrap(VALUE klass, roaring_bitmap_t *bitmap)
+// Allocates the object before its bitmap, so that if allocating the object
+// raises there is no bitmap to leak. The caller must set data->bitmap.
+static VALUE rb_roaring32_new(VALUE klass, rb_roaring32_t **data)
 {
-    rb_roaring32_t *data;
-    VALUE obj = TypedData_Make_Struct(klass, rb_roaring32_t, &roaring_type, data);
-    data->bitmap = bitmap;
-    return obj;
+    return TypedData_Make_Struct(klass, rb_roaring32_t, &roaring_type, *data);
 }
 
-static VALUE rb_roaring32_alloc(VALUE self)
+static VALUE rb_roaring32_alloc(VALUE klass)
 {
-    return rb_roaring32_wrap(self, roaring_bitmap_create());
+    rb_roaring32_t *data;
+    VALUE obj = rb_roaring32_new(klass, &data);
+    data->bitmap = roaring_ruby_check_alloc(roaring_bitmap_create());
+    return obj;
 }
 
 static rb_roaring32_t *get_data(VALUE obj) {
@@ -72,8 +75,8 @@ static VALUE rb_roaring32_replace(VALUE self, VALUE other) {
 
     // roaring_bitmap_overwrite frees dest's containers before cloning src's,
     // so it must never be called with the same bitmap on both sides.
-    if (self_data != other_data) {
-        roaring_bitmap_overwrite(self_data, other_data);
+    if (self_data != other_data && !roaring_bitmap_overwrite(self_data, other_data)) {
+        rb_memerror();
     }
 
     return self;
@@ -408,14 +411,16 @@ static VALUE rb_roaring32_deserialize(VALUE self, VALUE str)
 {
     StringValue(str);
 
-    roaring_bitmap_t *bitmap = roaring_bitmap_portable_deserialize_safe(RSTRING_PTR(str), RSTRING_LEN(str));
+    rb_roaring32_t *data;
+    VALUE obj = rb_roaring32_new(self, &data);
+    data->bitmap = roaring_bitmap_portable_deserialize_safe(RSTRING_PTR(str), RSTRING_LEN(str));
     RB_GC_GUARD(str);
 
-    if (!bitmap) {
+    if (!data->bitmap) {
         rb_raise(rb_eArgError, "invalid Roaring::Bitmap32 serialization");
     }
 
-    return rb_roaring32_wrap(self, bitmap);
+    return obj;
 }
 
 // Provides statistics about the internal layout of the bitmap
@@ -554,7 +559,7 @@ static VALUE rb_roaring32_op_inplace(VALUE self, VALUE other, const struct rb_ro
 
     if (o.bitmap == self_data) {
         // CRoaring's inplace operations can't take aliased arguments
-        roaring_bitmap_t *copy = roaring_bitmap_copy(self_data);
+        roaring_bitmap_t *copy = roaring_ruby_check_alloc(roaring_bitmap_copy(self_data));
         op->inplace(self_data, copy);
         roaring_bitmap_free(copy);
     } else if (o.bitmap) {
@@ -572,15 +577,16 @@ static VALUE rb_roaring32_op(VALUE self, VALUE other, const struct rb_roaring32_
     struct rb_roaring32_operand o;
     rb_roaring32_operand(other, &o);
 
-    roaring_bitmap_t *result;
+    rb_roaring32_t *data;
+    VALUE result = rb_roaring32_new(rb_obj_class(self), &data);
     if (o.bitmap) {
-        result = op->func(self_data, o.bitmap);
+        data->bitmap = roaring_ruby_check_alloc(op->func(self_data, o.bitmap));
     } else {
-        result = roaring_bitmap_copy(self_data);
-        op->range_inplace(result, o.min, o.max);
+        data->bitmap = roaring_ruby_check_alloc(roaring_bitmap_copy(self_data));
+        op->range_inplace(data->bitmap, o.min, o.max);
     }
     RB_GC_GUARD(o.tmp);
-    return rb_roaring32_wrap(rb_obj_class(self), result);
+    return result;
 }
 
 // A predicate over two bitmaps and the equivalent against a closed range of values
