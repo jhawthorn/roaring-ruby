@@ -492,11 +492,21 @@ struct rb_roaring64_operand {
 
 static void rb_roaring64_operand(VALUE other, struct rb_roaring64_operand *out)
 {
+    const roaring_bitmap_t *bitmap32;
     out->bitmap = NULL;
     out->tmp = Qnil;
 
     if (rb_typeddata_is_kind_of(other, &roaring64_type)) {
         out->bitmap = get_bitmap(other);
+    } else if ((bitmap32 = rb_roaring32_try_get_bitmap(other))) {
+        // Move the containers of a copy rather than adding values one by one
+        // (roaring64_bitmap_move_from_roaring32 leaves its argument empty).
+        // Nothing may raise while the copy is held, or it would leak.
+        rb_roaring64_t *data;
+        out->tmp = rb_roaring64_new(cRoaringBitmap64, &data);
+        roaring_bitmap_t *copy = roaring_ruby_check_alloc(roaring_bitmap_copy(bitmap32));
+        out->bitmap = data->bitmap = roaring64_bitmap_move_from_roaring32(copy);
+        roaring_bitmap_free(copy);
     } else if (rb_obj_is_kind_of(other, rb_cRange)) {
         if (!roaring_ruby_range_bounds(other, UINT64_MAX, &out->min, &out->max)) {
             out->tmp = rb_roaring64_alloc(cRoaringBitmap64);

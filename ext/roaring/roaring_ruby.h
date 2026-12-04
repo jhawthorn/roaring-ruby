@@ -79,6 +79,7 @@ roaring_ruby_range_bounds(VALUE range, uint64_t limit, uint64_t *min, uint64_t *
 }
 
 void rb_roaring32_init();
+const roaring_bitmap_t *rb_roaring32_try_get_bitmap(VALUE obj);
 void rb_roaring64_init();
 
 #endif

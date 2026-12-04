@@ -59,6 +59,12 @@ static roaring_bitmap_t *get_bitmap(VALUE obj) {
     return get_data(obj)->bitmap;
 }
 
+// Returns the bitmap of a Roaring::Bitmap32, or NULL if obj isn't one
+const roaring_bitmap_t *rb_roaring32_try_get_bitmap(VALUE obj) {
+    if (!rb_typeddata_is_kind_of(obj, &roaring_type)) return NULL;
+    return get_bitmap(obj);
+}
+
 static roaring_bitmap_t *get_mutable_bitmap(VALUE obj) {
     rb_check_frozen(obj);
     rb_roaring32_t *data = get_data(obj);

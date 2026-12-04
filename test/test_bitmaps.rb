@@ -1387,4 +1387,23 @@ class Bitmap64Test < Minitest::Test
   def other_bitmap_class
     Roaring::Bitmap32
   end
+
+  def test_bitmap32_operand
+    b32 = Roaring::Bitmap32[1, 2, 3, 2**32 - 1]
+    b32.or!(100_000..200_000)
+    0x20000.step(0x2FFFF, 2) { |i| b32 << i }
+    b32.run_optimize
+    expected = b32.to_a
+    b32.freeze
+
+    b64 = Roaring::Bitmap64.new(b32)
+    assert_equal expected, b64.to_a
+    assert_equal expected, b32.to_a
+
+    assert_equal expected, (Roaring::Bitmap64[] | b32).to_a
+    assert_equal [2**32 - 1], (Roaring::Bitmap64[2**32 - 1, 2**32] & b32).to_a
+    assert_equal [2**32], (Roaring::Bitmap64[2**32 - 1, 2**32] - b32).to_a
+    assert Roaring::Bitmap64[3, 2**32 - 1] <= b32
+    assert_equal expected, b32.to_a
+  end
 end
